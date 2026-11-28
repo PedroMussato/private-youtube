@@ -1,0 +1,33 @@
+# Start everything:  docker compose up -d --build
+# Then open http://<server>:8080  (put your own TLS reverse proxy in front for HTTPS).
+services:
+  web:
+    build: .
+    image: ytlib:latest
+    container_name: ytlib-web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    volumes:
+      - ytlib-data:/var/www/app/data      # database, downloads, sessions
+    environment:
+      TZ: UTC
+
+  scheduler:
+    image: ytlib:latest
+    container_name: ytlib-scheduler
+    restart: unless-stopped
+    depends_on:
+      - web
+    entrypoint: ["/usr/local/bin/ytlib-scheduler"]
+    volumes:
+      - ytlib-data:/var/www/app/data
+    environment:
+      RUN_EVERY_MINUTES: "${RUN_EVERY_MINUTES:-60}"
+      YTDLP_UPDATE_EVERY_HOURS: "${YTDLP_UPDATE_EVERY_HOURS:-24}"
+      TZ: UTC
+
+volumes:
+  ytlib-data:
+    # To keep files in a normal folder instead, replace with a bind mount on both services:
+    #   - ./data:/var/www/app/data     (then: chown -R 33:33 ./data)
