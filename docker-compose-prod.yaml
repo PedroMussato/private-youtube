@@ -1,0 +1,72 @@
+# Production: app behind Traefik with automatic Let's Encrypt certificates.
+#   docker compose -f docker-compose-prod.yaml up -d --build
+#
+# Required in .env:  DOMAIN=videos.example.com   SSL_EMAIL=you@example.com
+# Optional:          DATA_DIR=./data   RUN_EVERY_MINUTES=60   YTDLP_UPDATE_EVERY_HOURS=24
+#
+# If Traefik already runs on this host (for example the one of your n8n stack),
+# delete the "traefik" service below, and attach "web" to that Traefik's docker network
+# (see the comment at the bottom). Two Traefiks cannot both own ports 80/443.
+services:
+  traefik:
+    image: "traefik"
+    restart: always
+    command:
+      - "--api=true"
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entryPoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.websecure.address=:443"
+      - "--certificatesresolvers.mytlschallenge.acme.tlschallenge=true"
+      - "--certificatesresolvers.mytlschallenge.acme.email=${SSL_EMAIL}"
+      - "--certificatesresolvers.mytlschallenge.acme.storage=/letsencrypt/acme.json"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ${DATA_DIR:-./data}/traefik_data:/letsencrypt
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  web:
+    build: .
+    image: ytlib:latest
+    restart: always
+    depends_on:
+      - traefik
+    # No published ports: only Traefik reaches the site.
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.ytlib.rule=Host(`${DOMAIN}`)"
+      - "traefik.http.routers.ytlib.entrypoints=websecure"
+      - "traefik.http.routers.ytlib.tls=true"
+      - "traefik.http.routers.ytlib.tls.certresolver=mytlschallenge"
+      - "traefik.http.services.ytlib.loadbalancer.server.port=80"
+    volumes:
+      - ytlib-data:/var/www/app/data
+    environment:
+      TZ: UTC
+
+  scheduler:
+    image: ytlib:latest
+    restart: always
+    depends_on:
+      - web
+    entrypoint: ["/usr/local/bin/ytlib-scheduler"]
+    volumes:
+      - ytlib-data:/var/www/app/data
+    environment:
+      RUN_EVERY_MINUTES: "${RUN_EVERY_MINUTES:-60}"
+      YTDLP_UPDATE_EVERY_HOURS: "${YTDLP_UPDATE_EVERY_HOURS:-24}"
+      TZ: UTC
+
+volumes:
+  ytlib-data:
+
+# Using an existing Traefik instead (remove the traefik service above first):
+#   1. Find its network:  docker inspect <traefik-container> --format '{{json .NetworkSettings.Networks}}'
+#   2. Add to "web":      networks: [proxy]
+#   3. Add at the bottom: networks: { proxy: { external: true, name: <that network name> } }
+#   4. Use the certresolver name that Traefik defines (here: mytlschallenge).
